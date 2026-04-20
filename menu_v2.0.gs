@@ -1,19 +1,27 @@
 /*******************************************************
- * menu.gs v1.1
+ * menu.gs v2.0
  * 日週報通知選單（Container-bound）
  *
- * 功能：
- * 1. onOpen 建立中英文選單
- * 2. 使用 UserProperties 儲存個人語言偏好
- * 3. 透過 UrlFetchApp 呼叫外部 Standalone Web App API
- * 4. 可設定收信人 Email、日報時間、週報星期與時間
+ * Daily / Weekly Tool v3.0 更新重點：
+ * 1. 日報 / 週報的 create trigger 改由容器 Sheet 建立
+ * 2. 收信人、寄信時間、開關狀態改存於 UserProperties
+ * 3. 其他 DailyTaskReminder / WeeklyReport 主功能維持不變
+ * 4. 仍透過 UrlFetchApp 呼叫外部 Standalone Web App API 寄信
  *******************************************************/
 
 const MENU_CONFIG = {
   DEFAULT_LANGUAGE: 'zh',
   API_URL: 'https://script.google.com/macros/s/AKfycbwUvOCZY1EZHbl3spbLafvyQSrw3PZpk5sz6rGFxcSeZdW6RM0X8BmFm-vPZTEEj7Gm/exec',
   API_TOKEN: 'MY_SECRET_123',
-  USER_PROP_LANG_KEY: 'REPORT_MENU_LANGUAGE'
+  USER_PROP_LANG_KEY: 'REPORT_MENU_LANGUAGE',
+  USER_PROP_RECIPIENTS: 'REPORT_RECIPIENTS',
+  USER_PROP_DAILY_HOUR: 'REPORT_DAILY_HOUR',
+  USER_PROP_DAILY_ENABLED: 'REPORT_DAILY_ENABLED',
+  USER_PROP_WEEKLY_WEEKDAY: 'REPORT_WEEKLY_WEEKDAY',
+  USER_PROP_WEEKLY_HOUR: 'REPORT_WEEKLY_HOUR',
+  USER_PROP_WEEKLY_ENABLED: 'REPORT_WEEKLY_ENABLED',
+  DAILY_TRIGGER_HANDLER: 'containerSendConfiguredDailyTaskReminder_',
+  WEEKLY_TRIGGER_HANDLER: 'containerSendConfiguredWeeklyReport_'
 };
 
 const MENU_LANG = {
@@ -52,6 +60,8 @@ const MENU_LANG = {
     SETTINGS_WEEKLY_DAY: '週報寄信星期',
     SETTINGS_WEEKLY_HOUR: '週報寄信時間',
     SETTINGS_LANGUAGE: '語言',
+    SETTINGS_TRIGGER_MODE: 'Trigger 建立位置',
+    SETTINGS_TRIGGER_MODE_VALUE: '此 Sheet 容器',
     ENABLED: '開啟',
     DISABLED: '關閉',
     NOT_SET: '未設定',
@@ -60,10 +70,10 @@ const MENU_LANG = {
     RECIPIENTS_SAVED: '收信人名單已儲存。',
     DAILY_SAVED: '日報寄信時間已儲存。',
     WEEKLY_SAVED: '週報星期與時間已儲存。',
-    DAILY_ENABLED_MSG: '日報自動寄信已開啟。',
-    DAILY_DISABLED_MSG: '日報自動寄信已關閉。',
-    WEEKLY_ENABLED_MSG: '週報自動寄信已開啟。',
-    WEEKLY_DISABLED_MSG: '週報自動寄信已關閉。',
+    DAILY_ENABLED_MSG: '日報自動寄信已開啟，Trigger 已建立在此 Sheet。',
+    DAILY_DISABLED_MSG: '日報自動寄信已關閉，Trigger 已刪除。',
+    WEEKLY_ENABLED_MSG: '週報自動寄信已開啟，Trigger 已建立在此 Sheet。',
+    WEEKLY_DISABLED_MSG: '週報自動寄信已關閉，Trigger 已刪除。',
     ERROR_PREFIX: '執行失敗：',
     UNKNOWN_ERROR: '未知錯誤',
     WEEKDAY_NAMES: ['週一','週二','週三','週四','週五','週六','週日']
@@ -103,6 +113,8 @@ const MENU_LANG = {
     SETTINGS_WEEKLY_DAY: 'Weekly Send Day',
     SETTINGS_WEEKLY_HOUR: 'Weekly Send Time',
     SETTINGS_LANGUAGE: 'Language',
+    SETTINGS_TRIGGER_MODE: 'Trigger Location',
+    SETTINGS_TRIGGER_MODE_VALUE: 'This Sheet container',
     ENABLED: 'Enabled',
     DISABLED: 'Disabled',
     NOT_SET: 'Not set',
@@ -111,10 +123,10 @@ const MENU_LANG = {
     RECIPIENTS_SAVED: 'Recipient list has been saved.',
     DAILY_SAVED: 'Daily send time has been saved.',
     WEEKLY_SAVED: 'Weekly day and time have been saved.',
-    DAILY_ENABLED_MSG: 'Daily auto send has been enabled.',
-    DAILY_DISABLED_MSG: 'Daily auto send has been disabled.',
-    WEEKLY_ENABLED_MSG: 'Weekly auto send has been enabled.',
-    WEEKLY_DISABLED_MSG: 'Weekly auto send has been disabled.',
+    DAILY_ENABLED_MSG: 'Daily auto send has been enabled. Trigger created in this Sheet.',
+    DAILY_DISABLED_MSG: 'Daily auto send has been disabled. Trigger deleted.',
+    WEEKLY_ENABLED_MSG: 'Weekly auto send has been enabled. Trigger created in this Sheet.',
+    WEEKLY_DISABLED_MSG: 'Weekly auto send has been disabled. Trigger deleted.',
     ERROR_PREFIX: 'Execution failed: ',
     UNKNOWN_ERROR: 'Unknown error',
     WEEKDAY_NAMES: ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday']
@@ -155,12 +167,16 @@ function buildMenu_() {
     .addToUi();
 }
 
+function getUserProps_() {
+  return PropertiesService.getUserProperties();
+}
+
 function getCurrentLanguage_() {
-  return PropertiesService.getUserProperties().getProperty(MENU_CONFIG.USER_PROP_LANG_KEY) || MENU_CONFIG.DEFAULT_LANGUAGE;
+  return getUserProps_().getProperty(MENU_CONFIG.USER_PROP_LANG_KEY) || MENU_CONFIG.DEFAULT_LANGUAGE;
 }
 
 function setCurrentLanguage_(lang) {
-  PropertiesService.getUserProperties().setProperty(MENU_CONFIG.USER_PROP_LANG_KEY, lang);
+  getUserProps_().setProperty(MENU_CONFIG.USER_PROP_LANG_KEY, lang === 'en' ? 'en' : 'zh');
 }
 
 function setLanguageZh() {
@@ -177,21 +193,37 @@ function setLanguageEn() {
 
 function menuSendDailyReport() {
   const t = getMenuText_();
-  const result = callExternalApi_({ action: 'send_daily_now', lang: getCurrentLanguage_() });
+  const settings = getLocalSettings_();
+  ensureLocalRecipients_(settings, t);
+  const result = callExternalApi_({
+    action: 'send_daily_now',
+    recipients: settings.recipients,
+    lang: settings.language
+  });
   showApiResult_(result, t.DAILY_SENT);
 }
 
 function menuSendWeeklyReport() {
   const t = getMenuText_();
-  const result = callExternalApi_({ action: 'send_weekly_now', lang: getCurrentLanguage_() });
+  const settings = getLocalSettings_();
+  ensureLocalRecipients_(settings, t);
+  const result = callExternalApi_({
+    action: 'send_weekly_now',
+    recipients: settings.recipients,
+    lang: settings.language
+  });
   showApiResult_(result, t.WEEKLY_SENT);
 }
 
 function menuSetRecipients() {
   const t = getMenuText_();
   const ui = SpreadsheetApp.getUi();
-  const current = safeGetSettings_();
-  const response = ui.prompt(t.PROMPT_RECIPIENTS_TITLE, t.PROMPT_RECIPIENTS_MSG + '\n\nCurrent: ' + (current.recipientsDisplay || t.NOT_SET), ui.ButtonSet.OK_CANCEL);
+  const current = getLocalSettings_();
+  const response = ui.prompt(
+    t.PROMPT_RECIPIENTS_TITLE,
+    t.PROMPT_RECIPIENTS_MSG + '\n\nCurrent: ' + (current.recipientsDisplay || t.NOT_SET),
+    ui.ButtonSet.OK_CANCEL
+  );
   if (response.getSelectedButton() !== ui.Button.OK) return;
 
   const value = normalizeRecipientInput_(response.getResponseText());
@@ -200,72 +232,106 @@ function menuSetRecipients() {
     return;
   }
 
-  const result = callExternalApi_({ action: 'save_recipients', recipients: value, lang: getCurrentLanguage_() });
-  showApiResult_(result, t.RECIPIENTS_SAVED);
+  getUserProps_().setProperty(MENU_CONFIG.USER_PROP_RECIPIENTS, value);
+  ui.alert(t.RECIPIENTS_SAVED);
 }
 
 function menuSetDailyTime() {
   const t = getMenuText_();
   const ui = SpreadsheetApp.getUi();
-  const current = safeGetSettings_();
-  const response = ui.prompt(t.PROMPT_DAILY_TITLE, t.PROMPT_DAILY_MSG + '\n\nCurrent: ' + (formatHour_(current.dailyHour, t) || t.NOT_SET), ui.ButtonSet.OK_CANCEL);
+  const current = getLocalSettings_();
+  const response = ui.prompt(
+    t.PROMPT_DAILY_TITLE,
+    t.PROMPT_DAILY_MSG + '\n\nCurrent: ' + (formatHour_(current.dailyHour, t) || t.NOT_SET),
+    ui.ButtonSet.OK_CANCEL
+  );
   if (response.getSelectedButton() !== ui.Button.OK) return;
 
   const hour = parseHourInput_(response.getResponseText());
-  const result = callExternalApi_({ action: 'save_daily_schedule', dailyHour: hour, lang: getCurrentLanguage_() });
-  showApiResult_(result, t.DAILY_SAVED);
+  getUserProps_().setProperty(MENU_CONFIG.USER_PROP_DAILY_HOUR, String(hour));
+  ui.alert(t.DAILY_SAVED);
 }
 
 function menuEnableDaily() {
   const t = getMenuText_();
-  const result = callExternalApi_({ action: 'enable_daily_schedule', lang: getCurrentLanguage_() });
-  showApiResult_(result, t.DAILY_ENABLED_MSG);
+  const settings = getLocalSettings_();
+  ensureLocalRecipients_(settings, t);
+  if (settings.dailyHour === '') throw new Error('Please set daily send hour first.');
+
+  deleteTriggersByHandler_(MENU_CONFIG.DAILY_TRIGGER_HANDLER);
+  ScriptApp.newTrigger(MENU_CONFIG.DAILY_TRIGGER_HANDLER)
+    .timeBased()
+    .everyDays(1)
+    .atHour(Number(settings.dailyHour))
+    .create();
+
+  getUserProps_().setProperty(MENU_CONFIG.USER_PROP_DAILY_ENABLED, 'true');
+  SpreadsheetApp.getUi().alert(t.DAILY_ENABLED_MSG);
 }
 
 function menuDisableDaily() {
   const t = getMenuText_();
-  const result = callExternalApi_({ action: 'disable_daily_schedule', lang: getCurrentLanguage_() });
-  showApiResult_(result, t.DAILY_DISABLED_MSG);
+  deleteTriggersByHandler_(MENU_CONFIG.DAILY_TRIGGER_HANDLER);
+  getUserProps_().setProperty(MENU_CONFIG.USER_PROP_DAILY_ENABLED, 'false');
+  SpreadsheetApp.getUi().alert(t.DAILY_DISABLED_MSG);
 }
 
 function menuSetWeeklySchedule() {
   const t = getMenuText_();
   const ui = SpreadsheetApp.getUi();
-  const current = safeGetSettings_();
+  const current = getLocalSettings_();
 
-  const dayResponse = ui.prompt(t.PROMPT_WEEKLY_DAY_TITLE, t.PROMPT_WEEKLY_DAY_MSG + '\n\nCurrent: ' + (formatWeekday_(current.weeklyWeekday, t) || t.NOT_SET), ui.ButtonSet.OK_CANCEL);
+  const dayResponse = ui.prompt(
+    t.PROMPT_WEEKLY_DAY_TITLE,
+    t.PROMPT_WEEKLY_DAY_MSG + '\n\nCurrent: ' + (formatWeekday_(current.weeklyWeekday, t) || t.NOT_SET),
+    ui.ButtonSet.OK_CANCEL
+  );
   if (dayResponse.getSelectedButton() !== ui.Button.OK) return;
   const weekday = parseWeekdayInput_(dayResponse.getResponseText());
 
-  const hourResponse = ui.prompt(t.PROMPT_WEEKLY_HOUR_TITLE, t.PROMPT_WEEKLY_HOUR_MSG + '\n\nCurrent: ' + (formatHour_(current.weeklyHour, t) || t.NOT_SET), ui.ButtonSet.OK_CANCEL);
+  const hourResponse = ui.prompt(
+    t.PROMPT_WEEKLY_HOUR_TITLE,
+    t.PROMPT_WEEKLY_HOUR_MSG + '\n\nCurrent: ' + (formatHour_(current.weeklyHour, t) || t.NOT_SET),
+    ui.ButtonSet.OK_CANCEL
+  );
   if (hourResponse.getSelectedButton() !== ui.Button.OK) return;
   const hour = parseHourInput_(hourResponse.getResponseText());
 
-  const result = callExternalApi_({ action: 'save_weekly_schedule', weeklyWeekday: weekday, weeklyHour: hour, lang: getCurrentLanguage_() });
-  showApiResult_(result, t.WEEKLY_SAVED);
+  const props = getUserProps_();
+  props.setProperty(MENU_CONFIG.USER_PROP_WEEKLY_WEEKDAY, String(weekday));
+  props.setProperty(MENU_CONFIG.USER_PROP_WEEKLY_HOUR, String(hour));
+  ui.alert(t.WEEKLY_SAVED);
 }
 
 function menuEnableWeekly() {
   const t = getMenuText_();
-  const result = callExternalApi_({ action: 'enable_weekly_schedule', lang: getCurrentLanguage_() });
-  showApiResult_(result, t.WEEKLY_ENABLED_MSG);
+  const settings = getLocalSettings_();
+  ensureLocalRecipients_(settings, t);
+  if (settings.weeklyWeekday === '' || settings.weeklyHour === '') {
+    throw new Error('Please set weekly day and hour first.');
+  }
+
+  deleteTriggersByHandler_(MENU_CONFIG.WEEKLY_TRIGGER_HANDLER);
+  ScriptApp.newTrigger(MENU_CONFIG.WEEKLY_TRIGGER_HANDLER)
+    .timeBased()
+    .onWeekDay(toScriptWeekday_(settings.weeklyWeekday))
+    .atHour(Number(settings.weeklyHour))
+    .create();
+
+  getUserProps_().setProperty(MENU_CONFIG.USER_PROP_WEEKLY_ENABLED, 'true');
+  SpreadsheetApp.getUi().alert(t.WEEKLY_ENABLED_MSG);
 }
 
 function menuDisableWeekly() {
   const t = getMenuText_();
-  const result = callExternalApi_({ action: 'disable_weekly_schedule', lang: getCurrentLanguage_() });
-  showApiResult_(result, t.WEEKLY_DISABLED_MSG);
+  deleteTriggersByHandler_(MENU_CONFIG.WEEKLY_TRIGGER_HANDLER);
+  getUserProps_().setProperty(MENU_CONFIG.USER_PROP_WEEKLY_ENABLED, 'false');
+  SpreadsheetApp.getUi().alert(t.WEEKLY_DISABLED_MSG);
 }
 
 function menuViewSettings() {
   const t = getMenuText_();
-  const settings = callExternalApi_({ action: 'get_settings', lang: getCurrentLanguage_() });
-  if (!settings || !settings.ok) {
-    showApiResult_(settings, '');
-    return;
-  }
-
-  const data = settings.data || {};
+  const data = getLocalSettings_();
   const message = [
     t.SETTINGS_RECIPIENTS + ': ' + (data.recipientsDisplay || t.NOT_SET),
     t.SETTINGS_DAILY + ': ' + (data.dailyEnabled ? t.ENABLED : t.DISABLED),
@@ -273,10 +339,55 @@ function menuViewSettings() {
     t.SETTINGS_WEEKLY + ': ' + (data.weeklyEnabled ? t.ENABLED : t.DISABLED),
     t.SETTINGS_WEEKLY_DAY + ': ' + (formatWeekday_(data.weeklyWeekday, t) || t.NOT_SET),
     t.SETTINGS_WEEKLY_HOUR + ': ' + (formatHour_(data.weeklyHour, t) || t.NOT_SET),
-    t.SETTINGS_LANGUAGE + ': ' + getCurrentLanguage_()
+    t.SETTINGS_LANGUAGE + ': ' + data.language,
+    t.SETTINGS_TRIGGER_MODE + ': ' + t.SETTINGS_TRIGGER_MODE_VALUE
   ].join('\n');
 
   SpreadsheetApp.getUi().alert(t.SETTINGS_TITLE, message, SpreadsheetApp.getUi().ButtonSet.OK);
+}
+
+function containerSendConfiguredDailyTaskReminder_() {
+  const settings = getLocalSettings_();
+  if (!settings.dailyEnabled) return;
+  if (!settings.recipientsArray.length) return;
+
+  callExternalApi_({
+    action: 'send_daily_now',
+    recipients: settings.recipients,
+    lang: settings.language
+  });
+}
+
+function containerSendConfiguredWeeklyReport_() {
+  const settings = getLocalSettings_();
+  if (!settings.weeklyEnabled) return;
+  if (!settings.recipientsArray.length) return;
+
+  callExternalApi_({
+    action: 'send_weekly_now',
+    recipients: settings.recipients,
+    lang: settings.language
+  });
+}
+
+function getLocalSettings_() {
+  const props = getUserProps_();
+  const recipients = String(props.getProperty(MENU_CONFIG.USER_PROP_RECIPIENTS) || '');
+  const dailyHour = props.getProperty(MENU_CONFIG.USER_PROP_DAILY_HOUR);
+  const weeklyWeekday = props.getProperty(MENU_CONFIG.USER_PROP_WEEKLY_WEEKDAY);
+  const weeklyHour = props.getProperty(MENU_CONFIG.USER_PROP_WEEKLY_HOUR);
+
+  return {
+    recipients: recipients,
+    recipientsArray: splitRecipients_(recipients),
+    recipientsDisplay: recipients || '',
+    dailyHour: dailyHour === null ? '' : Number(dailyHour),
+    dailyEnabled: props.getProperty(MENU_CONFIG.USER_PROP_DAILY_ENABLED) === 'true',
+    weeklyWeekday: weeklyWeekday === null ? '' : Number(weeklyWeekday),
+    weeklyHour: weeklyHour === null ? '' : Number(weeklyHour),
+    weeklyEnabled: props.getProperty(MENU_CONFIG.USER_PROP_WEEKLY_ENABLED) === 'true',
+    language: getCurrentLanguage_()
+  };
 }
 
 function callExternalApi_(payloadObj) {
@@ -314,12 +425,18 @@ function showApiResult_(result, fallbackSuccessMessage) {
   ui.alert(t.ERROR_PREFIX + ((result && result.message) ? result.message : t.UNKNOWN_ERROR));
 }
 
-function safeGetSettings_() {
-  try {
-    const result = callExternalApi_({ action: 'get_settings', lang: getCurrentLanguage_() });
-    if (result && result.ok && result.data) return result.data;
-  } catch (err) {}
-  return {};
+function deleteTriggersByHandler_(handlerName) {
+  ScriptApp.getProjectTriggers().forEach(function(trigger) {
+    if (trigger.getHandlerFunction() === handlerName) {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
+}
+
+function ensureLocalRecipients_(settings, t) {
+  if (!settings.recipientsArray || !settings.recipientsArray.length) {
+    throw new Error(t.ERROR_PREFIX + t.NOT_SET);
+  }
 }
 
 function normalizeRecipientInput_(text) {
@@ -329,6 +446,14 @@ function normalizeRecipientInput_(text) {
     .map(function(item) { return String(item || '').trim(); })
     .filter(function(item) { return !!item; })
     .join(',');
+}
+
+function splitRecipients_(recipients) {
+  return String(recipients || '')
+    .replace(/\n/g, ',')
+    .split(',')
+    .map(function(item) { return String(item || '').trim(); })
+    .filter(function(item) { return !!item; });
 }
 
 function parseHourInput_(text) {
@@ -358,6 +483,19 @@ function formatWeekday_(day, t) {
   const n = Number(day);
   if (isNaN(n) || n < 1 || n > 7) return '';
   return t.WEEKDAY_NAMES[n - 1];
+}
+
+function toScriptWeekday_(weekday) {
+  switch (Number(weekday)) {
+    case 1: return ScriptApp.WeekDay.MONDAY;
+    case 2: return ScriptApp.WeekDay.TUESDAY;
+    case 3: return ScriptApp.WeekDay.WEDNESDAY;
+    case 4: return ScriptApp.WeekDay.THURSDAY;
+    case 5: return ScriptApp.WeekDay.FRIDAY;
+    case 6: return ScriptApp.WeekDay.SATURDAY;
+    case 7: return ScriptApp.WeekDay.SUNDAY;
+    default: throw new Error('Invalid weekday');
+  }
 }
 
 function getMenuText_() {

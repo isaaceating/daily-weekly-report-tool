@@ -1,5 +1,5 @@
 /*******************************************************
- * ApiRouter_v1.1
+ * ApiRouter_v1.2
  * Standalone Web App API router for DailyTaskReminder v2.0
  * and WeeklyReport v2.0 in the same Apps Script project
  *
@@ -7,8 +7,8 @@
  * 1. 提供單一 doPost(e) 入口
  * 2. 驗證 API token
  * 3. 依 action 分流到 Daily / Weekly 功能
- * 4. 使用 ScriptProperties 儲存個人版正式設定
- * 5. 建立 / 關閉日報與週報自動寄信 trigger
+ * 4. 相容舊版：仍保留 ScriptProperties / trigger 管理
+ * 5. v1.2 新增：send_daily_now / send_weekly_now 可直接接受 recipients，支援容器 Sheet 自管收件人與 trigger
  *******************************************************/
 
 const API_ROUTER_CONFIG = {
@@ -69,10 +69,10 @@ function doPost(e) {
 
     switch (req.action) {
       case 'send_daily_now':
-        result = handleSendDailyNow_(lang, t);
+        result = handleSendDailyNow_(req, lang, t);
         break;
       case 'send_weekly_now':
-        result = handleSendWeeklyNow_(lang, t);
+        result = handleSendWeeklyNow_(req, lang, t);
         break;
       case 'save_recipients':
         result = handleSaveRecipients_(req, lang, t);
@@ -155,20 +155,35 @@ function saveLanguage_(lang) {
   getScriptProps_().setProperty(API_ROUTER_CONFIG.PROP_LANGUAGE, normalizeApiLang_(lang));
 }
 
-function handleSendDailyNow_(lang, t) {
+function handleSendDailyNow_(req, lang, t) {
   saveLanguage_(lang);
-  const settings = getPersonalSettings_();
-  ensureRecipients_(settings, t);
-  const result = sendDailyTaskReminderToRecipients_(settings.recipientsArray, lang);
-  return { message: t.dailySent, data: { to: result.to || settings.recipientsDisplay, subject: result.subject || '' } };
+  const directRecipients = splitRecipients_(req && req.recipients);
+  const recipientArray = directRecipients.length ? directRecipients : getPersonalSettings_().recipientsArray;
+  if (!recipientArray.length) throw new Error(t.recipientsRequired);
+
+  const result = sendDailyTaskReminderToRecipients_(recipientArray, lang);
+  return {
+    message: t.dailySent,
+    data: {
+      to: result.to || recipientArray.join(','),
+      subject: result.subject || ''
+    }
+  };
 }
 
-function handleSendWeeklyNow_(lang, t) {
+function handleSendWeeklyNow_(req, lang, t) {
   saveLanguage_(lang);
-  const settings = getPersonalSettings_();
-  ensureRecipients_(settings, t);
-  const result = sendWeeklyReportToRecipients_(settings.recipientsArray, lang);
-  return { message: t.weeklySent, data: { to: result.to || settings.recipientsDisplay } };
+  const directRecipients = splitRecipients_(req && req.recipients);
+  const recipientArray = directRecipients.length ? directRecipients : getPersonalSettings_().recipientsArray;
+  if (!recipientArray.length) throw new Error(t.recipientsRequired);
+
+  const result = sendWeeklyReportToRecipients_(recipientArray, lang);
+  return {
+    message: t.weeklySent,
+    data: {
+      to: result.to || recipientArray.join(',')
+    }
+  };
 }
 
 function handleSaveRecipients_(req, lang, t) {

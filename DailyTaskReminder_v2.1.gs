@@ -1,5 +1,5 @@
 /**
- * Daily Task Reminder GAS v2.0
+ * Daily Task Reminder GAS v2.1
  *
  * 功能：
  * - 從 Google Sheets 任務日誌中整理任務狀態
@@ -16,7 +16,7 @@
  */
 
 const CONFIG = {
-  SPREADSHEET_ID: '1PbRXQqWiZFsuNEGMVXF8BUdka1byH1lMSCp3zRX5ofo',
+  SPREADSHEET_ID: '1RTdRn1NKrhIpM-tzencKZa_FxrBGGELZpGh4PooMqps',
   EMAIL_TO: 'isaac.chen@lumens.com.tw',
   EMAIL_SUBJECT_PREFIX: {
     zh: '[每日任務提醒]',
@@ -32,7 +32,7 @@ const CONFIG = {
   TIMEZONE: Session.getScriptTimeZone() || 'Asia/Taipei',
   HEADER_ROW: 1,
   IGNORE_SHEETS: ['Template', 'Config'],
-  REQUIRED_HEADERS: ['日期', '任務 ID', '任務名稱', '狀態', '到期日', '工作說明', '工時', 'Remark']
+  REQUIRED_HEADERS: ['日期', 'ID', '狀態', '到期日', '本日工作內容(摘要)', '工時(Min)', '備註']
 };
 
 const I18N = {
@@ -202,18 +202,16 @@ function getLatestTaskMap_() {
 
   rows.forEach((row, index) => {
     const taskIdRaw = safeTrim_(row.taskId);
-    const taskNameRaw = safeTrim_(row.taskName);
 
-    if (!taskNameRaw && !taskIdRaw) return;
+    if (!taskIdRaw) return;
 
     const normalizedId = normalizeTaskId_(taskIdRaw);
-    const taskKey = normalizedId || `NAME::${taskNameRaw}`;
+    const taskKey = normalizedId;
 
     const current = taskMap[taskKey];
     const candidate = {
       taskKey,
       taskId: normalizedId || 'No ID',
-      taskName: taskNameRaw || '(No Task Name)',
       status: safeTrim_(row.status),
       dueDate: parseDateSafe_(row.dueDate),
       workNote: safeTrim_(row.workNote),
@@ -257,7 +255,6 @@ function getAllTaskRows_() {
       allRows.push({
         date: row[col.date],
         taskId: row[col.taskId],
-        taskName: row[col.taskName],
         status: row[col.status],
         dueDate: row[col.dueDate],
         workNote: row[col.workNote],
@@ -278,13 +275,12 @@ function isTaskSheet_(headers) {
 function getColumnMap_(headers) {
   return {
     date: headers.indexOf('日期'),
-    taskId: headers.indexOf('任務 ID'),
-    taskName: headers.indexOf('任務名稱'),
+    taskId: headers.indexOf('ID'),
     status: headers.indexOf('狀態'),
     dueDate: headers.indexOf('到期日'),
-    workNote: headers.indexOf('工作說明'),
-    hours: headers.indexOf('工時'),
-    remark: headers.indexOf('Remark')
+    workNote: headers.indexOf('本日工作內容(摘要)'),
+    hours: headers.indexOf('工時(Min)'),
+    remark: headers.indexOf('備註')
   };
 }
 
@@ -420,13 +416,7 @@ function buildHtmlSectionCard_(title, items, bgColor, accentColor, showLastUpdat
 
 function formatTaskHtmlLine_(task, showLastUpdate) {
   const t = getText_();
-  let text = '';
-
-  if (task.taskId && task.taskId !== 'No ID') {
-    text += `<b>[${escapeHtml_(task.taskId)}]</b> `;
-  }
-
-  text += escapeHtml_(task.taskName);
+  let text = escapeHtml_(task.taskId || 'No ID');
 
   if (task.dueDate) {
     text += ` <span style="color:#666;">(${escapeHtml_(t.due)}: ${formatDate_(task.dueDate)})</span>`;
@@ -455,11 +445,7 @@ function appendSectionPlainText_(lines, title, items, formatter) {
 function formatTaskLine_(task, options) {
   const t = getText_();
   const parts = [];
-  const taskLabel = task.taskId && task.taskId !== 'No ID'
-    ? `[${task.taskId}] ${task.taskName}`
-    : task.taskName;
-
-  parts.push(taskLabel);
+  parts.push(task.taskId || 'No ID');
 
   if (options.showDue && task.dueDate) {
     parts.push(`${t.due}: ${formatDate_(task.dueDate)}`);

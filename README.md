@@ -11,7 +11,7 @@ This is a Google Apps Script project for:
 - menu.gs
 
 ## Current Version
-v2.0
+v3.0
 
 ## Description
 This tool sends:

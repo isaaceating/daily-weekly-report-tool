@@ -1,5 +1,5 @@
 /*******************************************************
- * WeeklyReport.gs v2.0
+ * WeeklyReport.gs v2.1
  * 任務提醒工具 - 每週自動寄送週報（雙語版）
  *
  * 功能：
@@ -14,12 +14,12 @@
  * 注意：
  * - 此版本適用 standalone GAS 專案
  * - 使用 SpreadsheetApp.openById() 讀取資料
- * - 「改善行動項目」直接抓 Remark
- * - 若 Remark 空白，顯示「待提供」或英文對應文字
+ * - 「改善行動項目」直接抓 備註
+ * - 若備註空白，顯示「待提供」或英文對應文字
  *******************************************************/
 
 const WEEKLY_REPORT_CONFIG = {
-  SPREADSHEET_ID: '1PbRXQqWiZFsuNEGMVXF8BUdka1byH1lMSCp3zRX5ofo',
+  SPREADSHEET_ID: '1RTdRn1NKrhIpM-tzencKZa_FxrBGGELZpGh4PooMqps',
   SHEET_NAME: '',
   TIMEZONE: 'Asia/Taipei',
   LANGUAGE: 'zh', // 預設中文；可改 'en'
@@ -43,13 +43,12 @@ const WEEKLY_REPORT_CONFIG = {
 
   HEADER_MAP: {
     DATE: '日期',
-    TASK_ID: '任務 ID',
-    TASK_NAME: '任務名稱',
+    TASK_ID: 'ID',
     STATUS: '狀態',
     DUE_DATE: '到期日',
-    WORK_DESC: '工作說明',
-    HOURS: '工時',
-    REMARK: 'Remark'
+    WORK_DESC: '本日工作內容(摘要)',
+    HOURS: '工時(Min)',
+    REMARK: '備註'
   }
 };
 
@@ -63,15 +62,14 @@ const WEEKLY_I18N = {
     newTasks: '新增任務',
     closedTasks: '已完成任務',
     backlogTasks: '未完成任務',
-    taskId: '任務 ID',
-    taskName: '任務名稱',
+    taskId: 'ID',
     dueDate: '到期日',
     overdueDays: '延遲天數',
     actionItem: '改善行動',
     noOverdueTasks: '目前沒有延遲任務',
     noWorkHours: '上週沒有工時紀錄',
     totalHoursLabel: '上週總工時',
-    hoursUnit: '小時',
+    hoursUnit: 'Min',
     workHours: '工時',
     percentageOfTotal: '工時占比',
     generatedAt: '產生時間',
@@ -86,15 +84,14 @@ const WEEKLY_I18N = {
     newTasks: 'New Tasks',
     closedTasks: 'Closed Tasks',
     backlogTasks: 'Backlog Tasks',
-    taskId: 'Task ID',
-    taskName: 'Task Name',
+    taskId: 'ID',
     dueDate: 'Due Date',
     overdueDays: 'Overdue Days',
     actionItem: 'Action Item',
     noOverdueTasks: 'No overdue tasks',
     noWorkHours: 'No work hours recorded last week',
     totalHoursLabel: 'Total Work Hours Last Week',
-    hoursUnit: 'hrs',
+    hoursUnit: 'Min',
     workHours: 'Work Hours',
     percentageOfTotal: '% of Total Hours',
     generatedAt: 'Generated at',
@@ -118,7 +115,7 @@ function sendWeeklyReport() {
   const normalizedRows = rows.map(function(row) {
     return normalizeRow_(row, config);
   }).filter(function(row) {
-    return row.taskName || row.taskId;
+    return row.taskId;
   });
 
   const taskMap = buildTaskMap_(normalizedRows, config, reportRange);
@@ -193,7 +190,6 @@ function normalizeRow_(row, config) {
   const dueDate = parseDate_(row[h.DUE_DATE]);
 
   const taskId = safeString_(row[h.TASK_ID]);
-  const taskName = safeString_(row[h.TASK_NAME]);
   const status = safeString_(row[h.STATUS]);
   const workDesc = safeString_(row[h.WORK_DESC]);
   const remark = safeString_(row[h.REMARK]);
@@ -204,19 +200,16 @@ function normalizeRow_(row, config) {
     date: date,
     dueDate: dueDate,
     taskId: taskId,
-    taskName: taskName,
     status: status,
     workDesc: workDesc,
     remark: remark,
     hours: hours,
-    taskKey: buildTaskKey_(taskId, taskName)
+    taskKey: buildTaskKey_(taskId)
   };
 }
 
-function buildTaskKey_(taskId, taskName) {
-  if (taskId && taskName) return taskId + '|' + taskName;
-  if (taskId) return taskId;
-  return taskName || 'NO_KEY';
+function buildTaskKey_(taskId) {
+  return taskId || 'NO_KEY';
 }
 
 function buildTaskMap_(rows, config, reportRange) {
@@ -229,7 +222,6 @@ function buildTaskMap_(rows, config, reportRange) {
       taskMap[row.taskKey] = {
         taskKey: row.taskKey,
         taskId: row.taskId,
-        taskName: row.taskName,
         firstDate: row.date,
         firstDoneDate: null,
         latestDate: row.date,
@@ -261,7 +253,6 @@ function buildTaskMap_(rows, config, reportRange) {
       task.latestRemark = row.remark;
       task.latestWorkDesc = row.workDesc;
       task.taskId = row.taskId || task.taskId;
-      task.taskName = row.taskName || task.taskName;
     }
   });
 
@@ -312,7 +303,6 @@ function getOverdueTasks_(taskMap, reportDate, config) {
 
       result.push({
         taskId: task.taskId || '-',
-        taskName: task.taskName || '-',
         status: task.latestStatus || '-',
         dueDate: task.latestDueDate,
         overdueDays: overdueDays,
@@ -340,7 +330,6 @@ function getWeeklyHourAnalysis_(rows, reportRange, config) {
     if (!map[row.taskKey]) {
       map[row.taskKey] = {
         taskId: row.taskId || '-',
-        taskName: row.taskName || '-',
         totalHours: 0
       };
     }
@@ -355,7 +344,6 @@ function getWeeklyHourAnalysis_(rows, reportRange, config) {
 
     return {
       taskId: item.taskId,
-      taskName: item.taskName,
       totalHours: round2_(item.totalHours),
       percentage: round2_(percentage)
     };
@@ -384,7 +372,6 @@ function buildWeeklyReportHtml_(data, config) {
         return `
           <tr>
             <td style="padding:8px;border:1px solid #ddd;">${escapeHtml_(task.taskId)}</td>
-            <td style="padding:8px;border:1px solid #ddd;">${escapeHtml_(task.taskName)}</td>
             <td style="padding:8px;border:1px solid #ddd;">${escapeHtml_(formatDate_(task.dueDate, tz, 'yyyy/MM/dd'))}</td>
             <td style="padding:8px;border:1px solid #ddd;text-align:center;">${task.overdueDays}</td>
             <td style="padding:8px;border:1px solid #ddd;">${escapeHtml_(task.actionItem)}</td>
@@ -393,7 +380,7 @@ function buildWeeklyReportHtml_(data, config) {
       }).join('')
     : `
       <tr>
-        <td colspan="5" style="padding:10px;border:1px solid #ddd;text-align:center;color:#666;">
+        <td colspan="4" style="padding:10px;border:1px solid #ddd;text-align:center;color:#666;">
           ${escapeHtml_(t.noOverdueTasks)}
         </td>
       </tr>
@@ -404,7 +391,6 @@ function buildWeeklyReportHtml_(data, config) {
         return `
           <tr>
             <td style="padding:8px;border:1px solid #ddd;">${escapeHtml_(item.taskId)}</td>
-            <td style="padding:8px;border:1px solid #ddd;">${escapeHtml_(item.taskName)}</td>
             <td style="padding:8px;border:1px solid #ddd;text-align:center;">${item.totalHours}</td>
             <td style="padding:8px;border:1px solid #ddd;text-align:center;">${item.percentage}%</td>
           </tr>
@@ -412,7 +398,7 @@ function buildWeeklyReportHtml_(data, config) {
       }).join('')
     : `
       <tr>
-        <td colspan="4" style="padding:10px;border:1px solid #ddd;text-align:center;color:#666;">
+        <td colspan="3" style="padding:10px;border:1px solid #ddd;text-align:center;color:#666;">
           ${escapeHtml_(t.noWorkHours)}
         </td>
       </tr>
@@ -441,7 +427,6 @@ function buildWeeklyReportHtml_(data, config) {
     <table style="border-collapse:collapse;width:100%;margin-bottom:20px;">
       <tr style="background:#f5f5f5;">
         <th style="padding:10px;border:1px solid #ddd;">${escapeHtml_(t.taskId)}</th>
-        <th style="padding:10px;border:1px solid #ddd;">${escapeHtml_(t.taskName)}</th>
         <th style="padding:10px;border:1px solid #ddd;">${escapeHtml_(t.dueDate)}</th>
         <th style="padding:10px;border:1px solid #ddd;">${escapeHtml_(t.overdueDays)}</th>
         <th style="padding:10px;border:1px solid #ddd;">${escapeHtml_(t.actionItem)}</th>
@@ -457,7 +442,6 @@ function buildWeeklyReportHtml_(data, config) {
     <table style="border-collapse:collapse;width:100%;margin-bottom:20px;">
       <tr style="background:#f5f5f5;">
         <th style="padding:10px;border:1px solid #ddd;">${escapeHtml_(t.taskId)}</th>
-        <th style="padding:10px;border:1px solid #ddd;">${escapeHtml_(t.taskName)}</th>
         <th style="padding:10px;border:1px solid #ddd;">${escapeHtml_(t.workHours)}</th>
         <th style="padding:10px;border:1px solid #ddd;">${escapeHtml_(t.percentageOfTotal)}</th>
       </tr>
@@ -585,7 +569,7 @@ function testWeeklyReportPreview() {
   const normalizedRows = rows.map(function(row) {
     return normalizeRow_(row, config);
   }).filter(function(row) {
-    return row.taskName || row.taskId;
+    return row.taskId;
   });
 
   const taskMap = buildTaskMap_(normalizedRows, config, reportRange);
